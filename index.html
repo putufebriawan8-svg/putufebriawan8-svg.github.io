@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Arsip Puskesmas Digital</title>
+  <style>
+    :root { --primary: #2563eb; --sidebar-bg: #1e293b; --bg: #f8fafc; --card: #fff; }
+    body { margin: 0; font-family: 'Segoe UI', sans-serif; display: flex; height: 100vh; }
+    .sidebar { width: 220px; background: var(--sidebar-bg); color: white; padding: 1rem; display: flex; flex-direction: column; }
+    .sidebar h2 { margin-top: 0; font-size: 1.2rem; }
+    .sidebar button { background: none; border: none; color: white; padding: 0.6rem 0.8rem; text-align: left; cursor: pointer; border-radius: 6px; margin-bottom: 4px; font-size: 0.9rem; }
+    .sidebar button:hover { background: #334155; }
+    .sidebar .badge { background: red; border-radius: 50%; padding: 2px 6px; margin-left: 6px; font-size: 0.75rem; }
+    .main { flex: 1; padding: 1.5rem; overflow-y: auto; background: var(--bg); }
+    .tab { display: none; }
+    .tab.active { display: block; }
+    .upload-area { border: 2px dashed #ccc; padding: 20px; text-align: center; margin: 1rem 0; }
+    .file-tree { margin-top: 1rem; }
+    .breadcrumb { margin-bottom: 1rem; }
+    .search-box { margin-bottom: 1rem; }
+    .announcement { background: #dbeafe; padding: 0.5rem 1rem; border-radius: 6px; margin-bottom: 1rem; }
+    button { cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="sidebar" id="sidebar">
+    <h2>Arsip Digital</h2>
+    <button onclick="switchTab('dashboard')">📊 Dashboard</button>
+    <button onclick="switchTab('files')">📁 File Manager</button>
+    <button onclick="switchTab('chat')">💬 Chat</button>
+    <button onclick="switchTab('tasks')">✅ Tugas</button>
+    <button id="adminBtn" style="display:none" onclick="switchTab('admin')">⚙️ Admin</button>
+    <div style="margin-top: auto;">
+      <div id="notifBell">🔔 <span id="notifCount" class="badge">0</span></div>
+      <button onclick="logout()">Keluar</button>
+    </div>
+  </div>
+  <div class="main">
+    <div id="announcement" class="announcement"></div>
+    <div id="dashboardTab" class="tab active"></div>
+    <div id="filesTab" class="tab">
+      <div class="search-box"><input type="text" placeholder="Cari file..." id="searchInput"><button onclick="searchFiles()">Cari</button></div>
+      <select id="clusterSelect" onchange="changeCluster()"></select>
+      <div class="breadcrumb" id="breadcrumb"></div>
+      <div class="file-tree" id="fileTree"></div>
+      <div class="upload-area" id="uploadArea">Drop file di sini (maks 2MB, PDF/DOC/XLS/JPG/PNG/GIF)</div>
+      <div id="contextMenu"></div>
+    </div>
+    <div id="chatTab" class="tab">
+      <select id="chatClusterSelect" onchange="loadChatFrame()"></select>
+      <iframe id="chatFrame" style="width:100%;height:500px;border:none;"></iframe>
+    </div>
+    <div id="tasksTab" class="tab">
+      <div id="taskList"></div>
+      <h4>Tambah Tugas</h4>
+      <input type="text" id="taskTitle" placeholder="Judul tugas">
+      <input type="text" id="taskAssigned" placeholder="Email yang ditugaskan">
+      <input type="date" id="taskDeadline">
+      <select id="taskCluster"></select>
+      <label><input type="checkbox" id="taskShared"> Papan bersama</label>
+      <button onclick="addTask()">Buat</button>
+    </div>
+    <div id="adminTab" class="tab">
+      <h3>Panel Admin</h3>
+      <button onclick="loadPermissions()">Kelola Izin</button>
+      <div id="permMatrix"></div>
+      <h4>Audit Log</h4>
+      <pre id="auditLog"></pre>
+    </div>
+  </div>
+
+  <script>
+    // TODO: Ganti dengan nilai Anda sendiri
+    const SPREADSHEET_ID = 'ID_SPREADSHEET_ANDA';
+    const CLIENT_ID = 'ID_CLIENT_OAUTH_ANDA';
+    
+    let tokenClient;
+    let accessToken = null;
+    let currentUser = null;
+    let usersData = [], clustersData = [], permissionsData = [];
+    let currentCluster = '', currentFolderId = '';
+
+    /* =================== AUTENTIKASI =================== */
+    function initAuth() {
+      tokenClient = google.accounts.oauth2.initTokenClient({
+        client_id: CLIENT_ID,
+        scope: 'https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/spreadsheets',
+        callback: (tokenResponse) => {
+          if (tokenResponse.error) return console.error(tokenResponse);
+          accessToken = tokenResponse.access_token;
+          loadUserProfile();
+        },
+      });
+      // Periksa token yang sudah ada (disimpan di session storage)
+      const stored = sessionStorage.getItem('token');
+      if (stored) {
+        accessToken = stored;
+        loadUserProfile();
+      } else {
+        tokenClient.requestAccessToken();
+      }
+    }
+
+    function loadUserProfile() {
+      fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+        headers: { Authorization: `Bearer ${accessToken}` }
+      })
+      .then(r => r.json())
+      .then(profile => {
+        currentUser = profile;
+        document.getElementById('authBtn')?.remove();
+        loadAppData();
+      });
+    }
+
+    function logout() {
+      sessionStorage.removeItem('token');
+      google.accounts.oauth2.revoke(accessToken, () => {});
+      accessToken = null;
+      currentUser = null;
+      location.reload();
+    }
+
+    /* =================== DATA UTAMA =================== */
+    function loadAppData() {
+      Promise.all([
+        fetchSheet('Users'),
+        fetchSheet('Clusters'),
+        fetchSheet('Permissions')
+      ]).then(([users, clusters, perms]) => {
+        usersData = users;
+        clustersData = clusters;
+        permissionsData = perms;
+        // Tampilkan UI sesuai role
+        const userRow = usersData.find(u => u.Email === currentUser.email && u.Aktif === 'YA');
+        if (!userRow) { alert('Akun tidak terdaftar/tidak aktif'); logout(); return; }
+        currentUser.role = userRow.Role;
+        currentUser.clusters = userRow.Clusters ? userRow.Clusters.split(',').map(c => c.trim()) : [];
+        document.getElementById('adminBtn').style.display = currentUser.role === 'Admin' ? 'block' : 'none';
+        loadAnnouncements();
+        loadNotifications();
+        switchTab('dashboard');
+      });
+    }
+
+    function fetchSheet(sheetName) {
+      return fetch(`https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/${sheetName}`, {
+        headers: { Authorization: `Bearer ${accessToken}` }
+      })
+      .then(r => r.json())
+      .then(data => {
+        const rows = data.values;
+        if (!rows || rows.length < 2) return [];
+        const headers = rows[0];
+        return rows.slice(1).map(row => {
+          const obj = {};
+          headers.forEach((h, i) => obj[h] = row[i] || '');
+          return obj;
+        });
+      });
+    }
+
+    /* =================== TAB DASHBOARD =================== */
+    function loadAnnouncements() {
+      fetchSheet('Announcements').then(ann => {
+        const active = ann.filter(a => a.Aktif === 'YA').map(a => a.Pesan).join(' | ');
+        document.getElementById('announcement').innerText = active || 'Tidak ada pengumuman';
+      });
+    }
+
+    function loadNotifications() {
+      // Sederhana: hitung tugas yang hampir deadline untuk user
+      fetchSheet('Tasks').then(tasks => {
+        const now = new Date();
+        const relevant = tasks.filter(t => t.AssignedTo === currentUser.email && t.Status !== 'Selesai');
+        let count = 0;
+        relevant.forEach(t => {
+          if (t.Deadline) {
+            const d = new Date(t.Deadline);
+            if ((d - now) / (1000*60*60*24) <= 1) count++;
+          }
+        });
+        document.getElementById('notifCount').innerText = count;
+      });
+    }
+
+    function switchTab(name) {
+      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+      document.getElementById(name+'Tab').classList.add('active');
+      if (name === 'files') initFileManager();
+      if (name === 'chat') initChat();
+      if (name === 'tasks') initTasks();
+      if (name === 'admin') loadPermissions();
+      if (name === 'dashboard') {
+        document.getElementById('dashboardTab').innerHTML = `<h2>Selamat datang, ${currentUser.name}</h2><p>Role: ${currentUser.role}</p>`;
+      }
+    }
+
+    /* =================== FILE MANAGER =================== */
+    function initFileManager() {
+      const clusterSelect = document.getElementById('clusterSelect');
+      clusterSelect.innerHTML = currentUser.clusters.map(c => `<option>${c}</option>`).join('');
+      if (currentUser.clusters.length) {
+        currentCluster = currentUser.clusters[0];
+        refreshFolder();
+      }
+    }
+
+    function changeCluster() {
+      currentCluster = document.getElementById('clusterSelect').value;
+      currentFolderId = '';
+      refreshFolder();
+    }
+
+    function refreshFolder() {
+      const clusterRow = clustersData.find(c => c['Nama Cluster'] === currentCluster);
+      if (!clusterRow) return;
+      const driveId = clusterRow.SharedDriveID;
+      const folderId = currentFolderId || driveId;
+      const query = `'${folderId}'+in+parents+and+trashed=false`;
+      fetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(query)}&supportsAllDrives=true&includeItemsFromAllDrives=true&fields=files(id,name,mimeType,size,webViewLink,parents)&corpora=allDrives`, {
+        headers: { Authorization: `Bearer ${accessToken}` }
+      })
+      .then(r => r.json())
+      .then(data => renderFileTree(data.files || []));
+    }
+
+    function renderFileTree(files) {
+      const container = document.getElementById('fileTree');
+      if (files.length === 0) { container.innerHTML = '<p>Tidak ada file/folder.</p>'; return; }
+      let html = '<ul>';
+      files.forEach(f => {
+        if (f.mimeType === 'application/vnd.google-apps.folder') {
+          html += `<li>📁 <a href="#" onclick="openFolder('${f.id}', '${f.name}')">${f.name}</a></li>`;
+        } else {
+          html += `<li>📄 <a href="${f.webViewLink}" target="_blank">${f.name}</a> (${formatBytes(Number(f.size || 0))})</li>`;
+          // Tambahkan tombol soft delete jika diizinkan
+          if (canSoftDelete()) {
+            html += ` <button onclick="softDelete('${f.id}', '${f.name}')">🗑️</button>`;
+          }
+        }
+      });
+      html += '</ul>';
+      container.innerHTML = html;
+    }
+
+    function openFolder(id, name) {
+      currentFolderId = id;
+      document.getElementById('breadcrumb').innerText = name;
+      refreshFolder();
+    }
+
+    function canSoftDelete() {
+      const perm = permissionsData.find(p => p.Email === currentUser.email && p.Cluster === currentCluster);
+      if (currentUser.role === 'Admin') return true;
+      return perm && perm.SoftDelete === 'YA';
+    }
+
+    function softDelete(fileId, fileName) {
+      if (!confirm(`Yakin ingin menghapus "${fileName}"? (Soft delete, pindah ke Recycle Bin)`)) return;
+      const clusterRow = clustersData.find(c => c['Nama Cluster'] === currentCluster);
+      const driveId = clusterRow.SharedDriveID;
+      // Cari atau buat folder Recycle Bin
+      fetch(`https://www.googleapis.com/drive/v3/files?q='${driveId}'+in+parents+and+name='Recycle Bin'+and+mimeType='application/vnd.google-apps.folder'&supportsAllDrives=true&corpora=allDrives`, {
+        headers: { Authorization: `Bearer ${accessToken}` }
+      })
+      .then(r => r.json())
+      .then(data => {
+        const recycle = data.files?.[0];
+        if (recycle) {
+          moveFile(fileId, recycle.id, driveId);
+        } else {
+          // Buat folder recycle
+          fetch(`https://www.googleapis.com/drive/v3/files`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: 'Recycle Bin', mimeType: 'application/vnd.google-apps.folder', parents: [driveId] })
+          })
+          .then(r => r.json())
+          .then(newFolder => moveFile(fileId, newFolder.id, driveId));
+        }
+      });
+    }
+
+    function moveFile(fileId, recycleId, driveId) {
+      // Ambil parents sekarang untuk dihapus
+      fetch(`https://www.googleapis.com/drive/v3/files/${fileId}?fields=parents&supportsAllDrives=true`, {
+        headers: { Authorization: `Bearer ${accessToken}` }
+      })
+      .then(r => r.json())
+      .then(file => {
+        const oldParents = file.parents.join(',');
+        return fetch(`https://www.googleapis.com/drive/v3/files/${fileId}?addParents=${recycleId}&removeParents=${oldParents}&supportsAllDrives=true`, {
+          method: 'PATCH',
+          headers: { Authorization: `Bearer ${accessToken}` }
+        });
+      })
+      .then(() => refreshFolder());
+    }
+
+    function uploadHandler(e) {
+      const file = e.dataTransfer.files[0];
+      if (!file) return;
+      if (file.size > 2*1024*1024) { alert('Maks 2MB'); return; }
+      const allowed = ['application/pdf','application/msword','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.ms-excel','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','image/jpeg','image/png','image/gif'];
+      if (!allowed.includes(file.type)) { alert('Tipe file tidak diizinkan'); return; }
+      const metadata = {
+        name: file.name,
+        mimeType: file.type,
+        parents: [currentFolderId || clustersData.find(c => c['Nama Cluster'] === currentCluster).SharedDriveID]
+      };
+      const form = new FormData();
+      form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
+      form.append('file', file);
+      fetch(`https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        body: form
+      })
+      .then(r => r.json())
+      .then(() => refreshFolder());
+    }
+
+    function formatBytes(bytes) {
+      if (!+bytes) return '0 B';
+      const k = 1024;
+      const sizes = ['B', 'KB', 'MB'];
+      const i = Math.floor(Math.log(bytes) / Math.log(k));
+      return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+    }
+
+    function searchFiles() {
+      const q = document.getElementById('searchInput').value;
+      if (!q) return;
+      fetch(`https://www.googleapis.com/drive/v3/files?corpora=allDrives&includeItemsFromAllDrives=true&supportsAllDrives=true&q=name+contains+%27${encodeURIComponent(q)}%27+and+trashed=false&fields=files(id,name,webViewLink)`, {
+        headers: { Authorization: `Bearer ${accessToken}` }
+      })
+      .then(r => r.json())
+      .then(data => {
+        let html = '<h4>Hasil Pencarian</h4><ul>';
+        data.files.forEach(f => html += `<li><a href="${f.webViewLink}" target="_blank">${f.name}</a></li>`);
+        html += '</ul>';
+        document.getElementById('fileTree').innerHTML = html;
+      });
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+      const uploadArea = document.getElementById('uploadArea');
+      uploadArea.addEventListener('dragover', e => e.preventDefault());
+      uploadArea.addEventListener('drop', e => { e.preventDefault(); uploadHandler(e); });
+    });
+
+    /* =================== CHAT =================== */
+    function initChat() {
+      const select = document.getElementById('chatClusterSelect');
+      select.innerHTML = currentUser.clusters.map(c => `<option>${c}</option>`).join('');
+      loadChatFrame();
+    }
+
+    function loadChatFrame() {
+      const cluster = document.getElementById('chatClusterSelect').value;
+      const row = clustersData.find(c => c['Nama Cluster'] === cluster);
+      document.getElementById('chatFrame').src = row?.ChatURL || '';
+    }
+
+    /* =================== TUGAS =================== */
+    function initTasks() {
+      document.getElementById('taskCluster').innerHTML = currentUser.clusters.map(c => `<option>${c}</option>`).join('');
+      loadTasks();
+    }
+
+    function loadTasks() {
+      fetchSheet('Tasks').then(tasks => {
+        const filtered = tasks.filter(t => {
+          const inCluster = t.Cluster === currentCluster;
+          if (t.IsShared?.toUpperCase() === 'YA') return inCluster;
+          return inCluster && (t.AssignedTo === currentUser.email || t.CreatedBy === currentUser.email);
+        });
+        let html = '<ul>';
+        filtered.forEach(t => {
+          html += `<li>${t.Title} - ${t.AssignedTo} (Deadline: ${t.Deadline}) [${t.Status}]`;
+          if (t.AssignedTo === currentUser.email && t.Status !== 'Selesai') {
+            html += ` <button onclick="completeTask('${t.TaskID}')">✔️ Selesai</button>`;
+          }
+          html += '</li>';
+        });
+        html += '</ul>';
+        document.getElementById('taskList').innerHTML = html;
+      });
+    }
+
+    function addTask() {
+      const title = document.getElementById('taskTitle').value;
+      const assigned = document.getElementById('taskAssigned').value;
+      const deadline = document.getElementById('taskDeadline').value;
+      const cluster = document.getElementById('taskCluster').value;
+      const isShared = document.getElementById('taskShared').checked;
+      if (!title || !assigned || !deadline) return;
+      const taskId = Date.now().toString(36) + Math.random().toString(36).substr(2);
+      fetch(`https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/Tasks:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ values: [[taskId, title, assigned, currentUser.email, cluster, deadline, isShared ? 'Ya' : 'Tidak', 'Belum', new Date().toISOString()]] })
+      }).then(() => loadTasks());
+    }
+
+    function completeTask(taskId) {
+      fetchSheet('Tasks').then(tasks => {
+        const idx = tasks.findIndex(t => t.TaskID === taskId);
+        if (idx >= 0) {
+          const row = idx + 2; // header + 1-based
+          fetch(`https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/Tasks!H${row}?valueInputOption=USER_ENTERED`, {
+            method: 'PUT',
+            headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ values: [['Selesai']] })
+          }).then(() => loadTasks());
+        }
+      });
+    }
+
+    /* =================== ADMIN =================== */
+    function loadPermissions() {
+      fetchSheet('Permissions').then(perms => {
+        let html = '<table border="1"><tr><th>Email</th><th>Cluster</th><th>Lihat</th><th>Unggah</th><th>Buat Folder</th><th>Soft Delete</th></tr>';
+        perms.forEach(p => {
+          html += `<tr><td>${p.Email}</td><td>${p.Cluster}</td><td>${p.View}</td><td>${p.Upload}</td><td>${p.CreateFolder}</td><td>${p.SoftDelete}</td></tr>`;
+        });
+        html += '</table>';
+        document.getElementById('permMatrix').innerHTML = html;
+      });
+      fetchSheet('Log').then(log => {
+        document.getElementById('auditLog').innerText = JSON.stringify(log, null, 2);
+      });
+    }
+
+    // Panggil initAuth saat halaman siap
+    window.onload = initAuth;
+  </script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</body>
+</html>
