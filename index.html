@@ -26,13 +26,13 @@
 <body>
   <div class="sidebar" id="sidebar">
     <h2>Arsip Digital</h2>
-    <button onclick="switchTab('dashboard')">📊 Dashboard</button>
-    <button onclick="switchTab('files')">📁 File Manager</button>
-    <button onclick="switchTab('chat')">💬 Chat</button>
-    <button onclick="switchTab('tasks')">✅ Tugas</button>
-    <button id="adminBtn" style="display:none" onclick="switchTab('admin')">⚙️ Admin</button>
+    <button onclick="switchTab('dashboard')"> Dashboard</button>
+    <button onclick="switchTab('files')"> File Manager</button>
+    <button onclick="switchTab('chat')"> Chat</button>
+    <button onclick="switchTab('tasks')"> Tugas</button>
+    <button id="adminBtn" style="display:none" onclick="switchTab('admin')"> Admin</button>
     <div style="margin-top: auto;">
-      <div id="notifBell">🔔 <span id="notifCount" class="badge">0</span></div>
+      <div id="notifBell"> <span id="notifCount" class="badge">0</span></div>
       <button onclick="logout()">Keluar</button>
     </div>
   </div>
@@ -72,8 +72,8 @@
 
   <script>
     // TODO: Ganti dengan nilai Anda sendiri
-    const SPREADSHEET_ID = 'ID_SPREADSHEET_ANDA';
-    const CLIENT_ID = 'ID_CLIENT_OAUTH_ANDA';
+    const SPREADSHEET_ID = '1pULpUdFHjT53oIHDX-O18qFVdhBfw9KJaJQcPdqSjQo';
+    const CLIENT_ID = '640827513743-i9vqircj4mrf13n7kkjrtb4tqcvo03ti.apps.googleusercontent.com';
     
     let tokenClient;
     let accessToken = null;
@@ -232,12 +232,12 @@
       let html = '<ul>';
       files.forEach(f => {
         if (f.mimeType === 'application/vnd.google-apps.folder') {
-          html += `<li>📁 <a href="#" onclick="openFolder('${f.id}', '${f.name}')">${f.name}</a></li>`;
+          html += `<li> <a href="#" onclick="openFolder('${f.id}', '${f.name}')">${f.name}</a></li>`;
         } else {
-          html += `<li>📄 <a href="${f.webViewLink}" target="_blank">${f.name}</a> (${formatBytes(Number(f.size || 0))})</li>`;
+          html += `<li> <a href="${f.webViewLink}" target="_blank">${f.name}</a> (${formatBytes(Number(f.size || 0))})</li>`;
           // Tambahkan tombol soft delete jika diizinkan
           if (canSoftDelete()) {
-            html += ` <button onclick="softDelete('${f.id}', '${f.name}')">🗑️</button>`;
+            html += ` <button onclick="softDelete('${f.id}', '${f.name}')"></button>`;
           }
         }
       });
@@ -381,7 +381,7 @@
         filtered.forEach(t => {
           html += `<li>${t.Title} - ${t.AssignedTo} (Deadline: ${t.Deadline}) [${t.Status}]`;
           if (t.AssignedTo === currentUser.email && t.Status !== 'Selesai') {
-            html += ` <button onclick="completeTask('${t.TaskID}')">✔️ Selesai</button>`;
+            html += ` <button onclick="completeTask('${t.TaskID}')"> Selesai</button>`;
           }
           html += '</li>';
         });
